@@ -28,7 +28,6 @@ LiquidCrystal_I2C lcd(0x27, 16, 2);
 File archivo;
 
 int ultimoMinutoGuardado = -1;
-bool sdDisponible = false;
 
 // Buffer de recepción Bluetooth (sin usar String)
 char btRxBuf[64];
@@ -45,9 +44,8 @@ void controlBuzzer(float indiceUV);
 float leerLuz();
 void mostrarLuz(float porcentaje);
 void inicioSD();
-bool guardarDatos(float t, float h, float indiceUV, float porcentajeLuz);
+void guardarDatos(float t, float h, float indiceUV, float porcentajeLuz);
 void enviarParaAppInventor(float t, float h, float indiceUV, float porcentajeLuz);
-void atenderBluetoothEntrante();
 
 //----------------------------------------------------------------- SETUP -----------------------------------------------------------------
 void setup() {
@@ -74,9 +72,6 @@ void setup() {
 
 //------------------------------------------------------------------ LOOP ------------------------------------------------------------------
 void loop() {
-  // Primero atender si llega algo por Bluetooth (no bloqueante)
-  atenderBluetoothEntrante();
-
   myRTC.updateTime();
 
   // Leer sensores
@@ -85,30 +80,23 @@ void loop() {
   float indiceUV = leerUV();
   float porcentajeLuz = leerLuz();
 
-  // --- Temperatura y humedad (mostramos varias iteraciones para mantener tu UX) ---
+  mostrarFechaHora();
+
   for (int i=0;i<iteraciones;i++){
     h = dht.readHumidity();
     t = dht.readTemperature();
 
-    // Manejo error DHT (solo aviso, seguimos)
     if (isnan(h) || isnan(t)) {
       lcd.clear();
-      lcd.setCursor(0,0);
+      lcd.setCursor(2, 0);
       lcd.print(F("Error DHT11"));
+      delay(4000);
+      break;
     }
+
     mostrarTemperaturaHumedad(t,h);
 
-    // Guardar cada 2 minutos 
-    if (myRTC.minutes != ultimoMinutoGuardado) {
-      guardarDatos(t,h,indiceUV,porcentajeLuz);
-      ultimoMinutoGuardado = myRTC.minutes;
-    }
-    
-    // Enviar siempre (cada iteración)
     enviarParaAppInventor(t,h,indiceUV,porcentajeLuz);
-
-    // atender bluetooth mientras esperamos (pequeña ventana)
-    atenderBluetoothEntrante();
   }
 
   // --- UV ---
@@ -116,7 +104,6 @@ void loop() {
     indiceUV = leerUV();
     mostrarUV(indiceUV);
     enviarParaAppInventor(t,h,indiceUV,porcentajeLuz);
-    atenderBluetoothEntrante();
   }
 
   // --- Luz ---
@@ -124,13 +111,24 @@ void loop() {
     porcentajeLuz = leerLuz();
     mostrarLuz(porcentajeLuz);
     enviarParaAppInventor(t,h,indiceUV,porcentajeLuz);
-    atenderBluetoothEntrante();
   }
 
-  // Mostrar fecha/hora al final (mantiene tu comportamiento)
   lcd.clear();
-  mostrarFechaHora();
+
+  do{
+    lcd.clear();
+    lcd.setCursor(4, 0);
+    lcd.print(F("Error SD"));
+    Serial.println("Error SD");
+  } while(!SD.begin(chipSelect)); //si no está, se bloquea el programa hasta que se inserte la SD
+
+  //Guardar datos cada 1 minuto
+  if (myRTC.minutes != ultimoMinutoGuardado) {
+    guardarDatos(t, h, indiceUV, porcentajeLuz);
+    ultimoMinutoGuardado = myRTC.minutes;
+  }
 }
+
 
 //--------------------------------------------------------------- FUNCIONES ---------------------------------------------------------------
 void inicio() {
@@ -164,6 +162,7 @@ void mostrarFechaHora() {
 }
 
 void mostrarTemperaturaHumedad(float t, float h) {
+
   lcd.setCursor(0, 0);
   lcd.print(F("  Temp: "));
   lcd.print(t, 1);
@@ -187,7 +186,7 @@ float leerUV() {
 }
 
 void mostrarUV(float indiceUV) {
-  lcd.setCursor(0, 0);
+  lcd.setCursor(1, 0);
   lcd.print(F("Indice UV: "));
   lcd.print(indiceUV, 1);
   lcd.print("  ");
@@ -198,9 +197,9 @@ void mostrarUV(float indiceUV) {
 
 void mostrarRiesgo(float indiceUV){
   lcd.setCursor(0, 1);
-  if (indiceUV < 3) lcd.print(F("Riesgo: Bajo     "));
+  if (indiceUV < 3) lcd.print(F("  Riesgo: Bajo     "));
   else if (indiceUV < 6) lcd.print(F("Riesgo: Moderado "));
-  else if (indiceUV < 8) lcd.print(F("Riesgo: Alto     "));
+  else if (indiceUV < 8) lcd.print(F("  Riesgo: Alto     "));
   else if (indiceUV < 11) lcd.print(F("Riesgo: Muy Alto "));
   else lcd.print(F("Riesgo: Extremo  "));
 }
@@ -221,7 +220,7 @@ void mostrarLuz(float porcentaje) {
   if (porcentaje < 30) {
     lcd.print(F("    Poca luz     ")); 
   } else if (porcentaje < 70) {
-    lcd.print(F("      Normal       "));
+    lcd.print(F("     Normal       "));
   } else {
     lcd.setCursor(0, 1);
     lcd.print(F("   Mucha luz    "));
@@ -239,108 +238,75 @@ void controlBuzzer(float indiceUV) {
 }
 
 void inicioSD() {
-  Serial.println(F("Iniciando SD..."));
-  if (SD.begin(chipSelect)) {
-    sdDisponible = true;
-    if (!SD.exists("datos.csv")) {
-      archivo = SD.open("datos.csv", FILE_WRITE);
-      if (archivo) {
-        archivo.println("Fecha,Hora,Temperatura,Humedad,Indice UV,Luz");
-        archivo.close();
-      } 
-    }
-  } else {
-    sdDisponible = false;
+  Serial.println("Iniciando SD...");
+  while (!SD.begin(chipSelect)) { //si no está al inicializar la central, se bloquea hasta que se inserte una SD
     lcd.clear();
-    lcd.setCursor(0, 0);
-    lcd.print("   Error SD   ");
+    lcd.setCursor(4, 0);
+    lcd.print(F("Error SD"));
     Serial.println("Error SD");
-    delay(1500);
-    lcd.clear();
   }
-}
 
-bool guardarDatos(float t, float h, float indiceUV, float porcentajeLuz) {
-  char fecha[15];
-  char hora[15];
-  sprintf(fecha, "%02d/%02d/%04d", myRTC.dayofmonth, myRTC.month, myRTC.year);
-  sprintf(hora, "%02d:%02d:%02d", myRTC.hours, myRTC.minutes, myRTC.seconds);
-
-  // Enviar al app antes de guardar (tu requerimiento original)
-  enviarParaAppInventor(t,h,indiceUV,porcentajeLuz);
-
-  if (sdDisponible) {
+  if (!SD.exists("datos.csv")) {
     archivo = SD.open("datos.csv", FILE_WRITE);
     if (archivo) {
-      archivo.print(fecha); archivo.print(","); archivo.print(hora); archivo.print(",");
-      if (!isnan(t)) archivo.print(t); else archivo.print("ERR");
-      archivo.print(",");
-      if (!isnan(h)) archivo.print(h); else archivo.print("ERR");
-      archivo.print(",");
-      archivo.print(indiceUV, 1); archivo.print(",");
-      archivo.println(porcentajeLuz, 1);
+      archivo.println("Fecha,Hora,Temperatura,Humedad,Indice UV,Luz");
       archivo.close();
-      Serial.print(F("Guardado en SD: ")); Serial.println(hora);
-      return true;
-    } else {
-      Serial.println(F("Error al abrir datos.csv"));
-      sdDisponible = false;
-      return false;
+      Serial.println("Archivo creado");
     }
+  }
+  Serial.println("SD lista");
+}
+
+void guardarDatos(float t, float h, float indiceUV, float porcentajeLuz) {
+
+  archivo = SD.open("datos.csv", FILE_WRITE);
+  if (archivo) {
+    char fecha[15];
+    char hora[15];
+    sprintf(fecha, "%02d/%02d/%04d", myRTC.dayofmonth, myRTC.month, myRTC.year);
+    sprintf(hora, "%02d:%02d:%02d", myRTC.hours, myRTC.minutes, myRTC.seconds);
+
+    archivo.print(fecha);
+    archivo.print(",");
+    archivo.print(hora);
+    archivo.print(",");
+    if (!isnan(t)) archivo.print(t); else archivo.print("ERR");
+    archivo.print(",");
+    if (!isnan(h)) archivo.print(h); else archivo.print("ERR");
+    archivo.print(",");
+    archivo.print(indiceUV, 1);
+    archivo.print(",");
+    archivo.println(porcentajeLuz, 1);
+
+    archivo.close();
+    Serial.print("Guardado: ");
+    Serial.println(hora);
   } else {
-    Serial.println(F("SD no disponible: no guardado."));
-    return false;
+    Serial.println("Error al abrir datos.csv");
   }
 }
 
-// ------------------ Envío formato MIT App Inventor (sin usar String.c_str()) ------------------
+//Bluetooth
 void enviarParaAppInventor(float t, float h, float indiceUV, float porcentajeLuz) {
-  // Buffers para cada valor (usamos dtostrf para floats, seguro en AVR)
   char tBuf[12], hBuf[12], uvBuf[12], lBuf[12];
 
-  if (isnan(t)) strcpy(tBuf, "ERR");
-  else dtostrf(t, 4, 1, tBuf);   // ancho 4, 1 decimal
+  if (isnan(t)) strcpy(tBuf, "0");
+  else dtostrf(t, 4, 1, tBuf);  
 
-  if (isnan(h)) strcpy(hBuf, "ERR");
+  if (isnan(h)) strcpy(hBuf, "0");
   else dtostrf(h, 4, 1, hBuf);
 
-  // UV y LUZ
   dtostrf(indiceUV, 4, 1, uvBuf);
-  // luz la queremos entera
+
   int luzInt = (int)(porcentajeLuz + 0.5);
   snprintf(lBuf, sizeof(lBuf), "%d", luzInt);
 
-  // Construir mensaje con %s (solo strings) — seguro para snprintf en AVR
+  // Línea solo con valores separados por ;
   char out[80];
-  snprintf(out, sizeof(out), "T:%s;H:%s;UV:%s;L:%s\n", tBuf, hBuf, uvBuf, lBuf);
+  snprintf(out, sizeof(out), "%s;%s;%s;%s\n", tBuf, hBuf, uvBuf, lBuf);
 
-  // Envío
   btSerial.print(out);
   btSerial.flush();
-  delay(30); // pequeño margen
+  delay(30);
   Serial.print(F("BT-> ")); Serial.print(out);
-}
-
-// ------------------ Recepción Bluetooth (sin String) ------------------
-void atenderBluetoothEntrante() {
-  while (btSerial.available()) {
-    char c = btSerial.read();
-    if (c == '\r') continue; // ignorar CR
-    if (c == '\n') {
-      if (btRxIdx > 0) {
-        btRxBuf[btRxIdx] = '\0';
-        Serial.print(F("Desde celular: "));
-        Serial.println(btRxBuf);
-
-        // Responder
-        btSerial.print("Arduino recibio: ");
-        btSerial.println(btRxBuf);
-      }
-      btRxIdx = 0; // reset buffer
-    } else {
-      if (btRxIdx < sizeof(btRxBuf) - 1) {
-        btRxBuf[btRxIdx++] = c;
-      } // si se llena, se trunca
-    }
-  }
 }
